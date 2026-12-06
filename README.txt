@@ -10,8 +10,11 @@ A PWA cannot be installed reliably by opening a local HTML file. It needs HTTPS 
 ## First setup
 On the first visit in a browser, Compression Protocol shows a First setup screen with a **Download FFMPEG** button. It downloads FFMPEG WASM (about 30–40 MB, the same download that otherwise happens on the first Go) and restarts the app once. After that the app opens straight to "Choose a video". There is no voluntary skip option; single-threaded encoding is used only as a fallback when cross-origin isolation or the multithreaded core cannot be loaded. If download fails, tap Download FFMPEG to retry.
 
+## Design (v48)
+Material 3 tokens (pink seed, tonal surfaces, light and dark from the system setting) and Google's Gemini frontend-design rules (google-gemini/demolab, skills/gemini-frontend-design): the page opens straight into the tool, one font family (Google Sans Flex), three body text sizes, no eyebrow labels or decorative chips, segmented buttons for choices, switches for settings, folded details for file names, exact crop numbers, advanced options and the FAQ. Steps number themselves (1 Choose a clip, 2 Trim and crop, 3 Pick where it goes). The energy gradient shared with Exegesis (magenta, hot pink, warm peach) shows only while the app works: on drag-over, on the progress bar and on the Compress button while encoding. Paracelsus keeps his voice; the rest of the copy is plain English. Pico.css is no longer loaded.
+
 ## Use
-Choose a video, optionally trim and crop it, pick the export mode, review the estimates, then press **Go** (which appears in the mascot status bar once ready). One file is made per output, one at a time (never in parallel, to spare phone memory). Discord + 4chan is the default export mode:
+Choose a video, optionally trim and crop it, pick the export mode, review the estimates, then press **Compress** (in the bottom bar once ready). One file is made per output, one at a time (never in parallel, to spare phone memory). Discord + 4chan is the default export mode:
 - Discord: main: `Discord` / sub: `MP4, 19 MB target, H264, AAC` (hard output cap 19.9 MB; Discord limit 20 MB) → `name_Discord.mp4`
 - 4chan: main: `4chan` / sub: `Webm, 4.0mb target, VP9, Silent` (hard output cap 3.97 MB, under 4 MB however it is counted) → `name_4chan.webm` (CPU VP9 is slower than CPU VP8 was; the hardware path is the fast one for 4chan). 4chan frames are floored at 960 and aimed at 1280 on the long side; the bitrate budget uses a 4.0 MB target with a 0.97 safety factor.
 
