@@ -570,7 +570,7 @@ button#cropEdit[aria-pressed=true]{background:var(--accent) !important;color:var
   <h1>Compression Protocol</h1>
   <p>We dissolve thy clip and bind it anew: small enough for Discord and 4chan, with Horizontal, Vertical, and Square forms for every other feed. Solve et coagula. Nothing leaves thy device — all work is done here, in thy browser.</p>
   <!-- Release build stamp: update date + cache version with each release -->
-  <div class="stamp build-stamp" id="stamp">Build Nov 9, 2026 · v46</div>
+  <div class="stamp build-stamp" id="stamp">Build Dec 6, 2026 · v47</div>
   <div class="stamp mode-stamp" id="modeIndicator" hidden></div>
   <div class="panel" id="updatePrompt" hidden>
     <div class="update-bar">
@@ -738,6 +738,14 @@ let metaTimer=null;   // metadata-load watchdog: a pick that never resolves must
 let trim={start:0,end:0,ok:true};
 let crop={x:0,y:0,w:0,h:0};
 const DISCORD_TARGET=19e6, DISCORD_CAP=19.9e6, CHAN_TARGET=4.09e6, CHAN_CAP=4194304;
+// v47: the hard ceiling for every 4chan file. Under 4 MB whichever way "MB" is counted
+// (4,000,000 or 4,194,304 bytes). No file above its ceiling is ever handed to the user.
+const CHAN_LIMIT=Math.floor(CHAN_TARGET*0.97);
+// The size ceiling an output must come in under, or null when it has none (Socials).
+const capFor=(o,allChan)=>(allChan||o.id==='chan')?CHAN_LIMIT:o.id==='discord'?DISCORD_CAP:null;
+// Extra downscale for the size loop: appended to the end of a -vf chain or a filter_complex
+// graph (both end in one unlabeled output), so it works for every 4chan shape.
+const withScale=(vf,sc)=>sc>=1?vf:{...vf,filter:`${vf.filter},scale=trunc(iw*${sc.toFixed(3)}/2)*2:trunc(ih*${sc.toFixed(3)}/2)*2`};
 const fmtBytes=n => n>=1e6?(n/1e6).toFixed(2)+' MB':(n/1e3).toFixed(0)+' KB';
 const fmtTime=s => {const m=Math.floor(s/60), sec=Math.floor(s%60);return `${m}:${String(sec).padStart(2,'0')}`};
 const fmtTrim=s => {const t=Math.round(s*10)/10, m=Math.floor(t/60), sec=(t-m*60).toFixed(1);return `${m}:${sec.padStart(4,'0')}`};
@@ -1676,7 +1684,7 @@ async function encodeHardware(o, tag, from, span, s, mode, d, stem){
   const codecLabel=isVp9?'VP9':'H.264';
   const mimeType=isVp9?'video/webm':'video/mp4';
   const outName=isAllChan?`${stem}_${o.file||o.name}.webm`:isDiscord?`${stem}_Discord.mp4`:isChan?`${stem}_4chan.webm`:`${stem}_${o.file}.mp4`;
-  const cap=(isAllChan||isChan)?CHAN_CAP:isDiscord?DISCORD_CAP:null;
+  const cap=capFor(o,isAllChan);
 
   setHardwareMode(codecLabel);
   setPhase(`${tag} (hardware)…`,from,span);
@@ -1759,7 +1767,7 @@ async function encodeHardware(o, tag, from, span, s, mode, d, stem){
   const trimConfig=(trim.start>0||trim.end<duration-0.05)?{start:trim.start,end:trim.end}:undefined;
 
   let finalBlob=null;
-  const maxRetries=cap?2:0;
+  const maxRetries=cap?3:0;
   for(let attempt=0;attempt<=maxRetries;attempt++){
     if(attempt>0){
       setPhase(`${tag} retry ${attempt} of ${maxRetries}…`,from,span);
@@ -1793,6 +1801,9 @@ async function encodeHardware(o, tag, from, span, s, mode, d, stem){
     const ratio=cap/finalBlob.size;
     videoKbps=Math.max(minKbps,Math.floor(videoKbps*ratio*0.95));
   }
+  // v47: some phone encoders ignore the bitrate. An oversized hardware file is never
+  // delivered: throwing here sends this output to the two-pass CPU path, which keeps shrinking until it fits.
+  if(cap&&finalBlob.size>cap)throw new Error(`hardware encoder overshot: ${fmtBytes(finalBlob.size)} > ${fmtBytes(cap)}`);
 
   let line;
   if(isAllChan||o.budget){
@@ -1925,6 +1936,33 @@ async function runBatch(allowRetry){
     return engine;
   }
 
+  // v47: two-pass VP9 that keeps going until the file is under CHAN_LIMIT. Each retry
+  // lowers the bitrate by how far the last file overshot. When the bitrate hits its floor,
+  // the frame shrinks by a quarter instead (and pass 1 reruns for the new size).
+  async function vp9UnderCap(vf,durV,passlog,outName,tag,from,span){
+    const thr=engineMT?['-threads',String(activeThreads())]:[];
+    const fthr=$('perfFilterThreads')?.checked?['-filter_threads',String(activeThreads())]:[];
+    const mkVpx=kb=>['-c:v','libvpx-vp9','-b:v',kb+'k','-maxrate',Math.floor(kb*1.5)+'k','-bufsize',Math.max(100,kb*4)+'k','-passlogfile',passlog,...thr,...fthr];
+    const FLOOR=40, MAX_TRIES=8;
+    let kb=s.chanVideo, sc=1, needPass1=true, webm=null;
+    for(let r=0;r<MAX_TRIES;r++){
+      const v=withScale(vf,sc);
+      if(needPass1){
+        setPhase(`${tag} pass 1 of 2${r?' (smaller frame)':''}…`,from,span*0.3);
+        await run(engine,[...seek,'-i',input,...durV,...vfArgs(v),'-an',...mkVpx(kb),'-deadline','good','-cpu-used','5','-g','600','-pass','1','-f','null','-']);
+        needPass1=false;
+      }
+      setPhase(r?`${tag} shrinking to fit, try ${r+1}…`:`${tag} pass 2 of 2…`,from+span*0.3,span*0.7);
+      await run(engine,[...seek,'-i',input,...durV,...vfArgs(v),'-an',...mkVpx(kb),'-deadline','good','-cpu-used','0','-g','600','-pass','2',outName]);
+      webm=await engine.readFile(outName);
+      if(webm.byteLength<=CHAN_LIMIT)break;
+      const next=Math.floor(kb*CHAN_LIMIT/webm.byteLength*0.93);
+      if(next>=FLOOR&&next<kb)kb=next;
+      else{sc*=0.75;needPass1=true} // keep this bitrate: the smaller frame is what frees the bytes
+    }
+    return webm;
+  }
+
   const encoders={
     async allChan(o,tag,from,span){
       const thr=engineMT?['-threads',String(activeThreads())]:[];
@@ -1938,51 +1976,33 @@ async function runBatch(allowRetry){
         :isChan?{complex:false,filter:`${cropF}scale=${s.cw}:${s.ch}:flags=${scaleFlags('lanczos')},fps=30`}
         :socialVf(tc,s.crop,mode);
       const durV=vf.complex?['-t',segDuration().toFixed(3)]:dur;
-      const passlog=`cpass_${o.file||o.id}`;
-      const outName=`${o.file||o.id}.webm`;
-      const mkVpx=kb=>['-c:v','libvpx-vp9','-b:v',kb+'k','-maxrate',Math.floor(kb*1.5)+'k','-bufsize',Math.max(100,kb*4)+'k','-passlogfile',passlog,...thr,...fthr];
-      setPhase(`${tag} pass 1 of 2…`,from,span*0.3);
-      await run(engine,[...seek,'-i',input,...durV,...vfArgs(vf),'-an',...mkVpx(s.chanVideo),'-deadline','good','-cpu-used','5','-g','600','-pass','1','-f','null','-']);
-      setPhase(`${tag} pass 2 of 2…`,from+span*0.3,span*0.7);
-      let kb=s.chanVideo, webm=null;
-      for(let r=0;;r++){
-        if(r)setPhase(`${tag} pass 2 retry ${r}…`,from+span*0.3,span*0.7);
-        await run(engine,[...seek,'-i',input,...durV,...vfArgs(vf),'-an',...mkVpx(kb),'-deadline','good','-cpu-used','0','-g','600','-pass','2',outName]);
-        webm=await engine.readFile(outName);
-        if(webm.byteLength<=CHAN_TARGET*0.97||r>=3)break;
-        kb=Math.max(70,Math.floor(kb*(CHAN_TARGET*0.97)/webm.byteLength*0.97));
-      }
-      return {blob:new Blob([webm.buffer],{type:'video/webm'}),name:`${stem}_${o.file||o.name}.webm`,line:sizeLine(o.name,webm.byteLength,CHAN_CAP)};
+      const webm=await vp9UnderCap(vf,durV,`cpass_${o.file||o.id}`,`${o.file||o.id}.webm`,tag,from,span);
+      return {blob:new Blob([webm.buffer],{type:'video/webm'}),name:`${stem}_${o.file||o.name}.webm`,line:sizeLine(o.name,webm.byteLength,CHAN_LIMIT)};
     },
     async discord(tag,from,span){
       const thr=engineMT?['-threads',String(activeThreads())]:[];
       const fthr=$('perfFilterThreads')?.checked?['-filter_threads',String(activeThreads())]:[];
       const dvf=`${cropF}scale=${s.dw}:${s.dh}:flags=${scaleFlags()},fps=30`;
-      const x264=['-c:v','libx264','-preset',preset,'-b:v',s.discordVideo+'k','-maxrate',Math.floor(s.discordVideo*1.12)+'k','-bufsize',Math.max(100,s.discordVideo*2)+'k','-passlogfile',DLOG,...thr,...fthr];
+      const x264=kb=>['-c:v','libx264','-preset',preset,'-b:v',kb+'k','-maxrate',Math.floor(kb*1.12)+'k','-bufsize',Math.max(100,kb*2)+'k','-passlogfile',DLOG,...thr,...fthr];
       setPhase(`${tag} pass 1 of 2…`,from,span*0.4);
-      await run(engine,[...seek,'-i',input,...dur,'-an','-vf',dvf,...x264,'-pass','1','-f','null','-']);
-      setPhase(`${tag} pass 2 of 2…`,from+span*0.4,span*0.6);
-      await run(engine,[...seek,'-i',input,...dur,'-vf',dvf,...x264,'-pass','2','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','discord.mp4']);
-      const mp4=await engine.readFile('discord.mp4');
+      await run(engine,[...seek,'-i',input,...dur,'-an','-vf',dvf,...x264(s.discordVideo),'-pass','1','-f','null','-']);
+      // v47: re-run pass 2 at a lower bitrate until the file is under the Discord cap.
+      let kb=s.discordVideo, mp4=null;
+      for(let r=0;r<4;r++){
+        setPhase(r?`${tag} shrinking to fit, try ${r+1}…`:`${tag} pass 2 of 2…`,from+span*0.4,span*0.6);
+        await run(engine,[...seek,'-i',input,...dur,'-vf',dvf,...x264(kb),'-pass','2','-c:a','aac','-b:a','128k','-ac','2','-movflags','+faststart','discord.mp4']);
+        mp4=await engine.readFile('discord.mp4');
+        if(mp4.byteLength<=DISCORD_CAP)break;
+        kb=Math.max(40,Math.floor(kb*DISCORD_CAP/mp4.byteLength*0.93));
+      }
       return {blob:new Blob([mp4.buffer],{type:'video/mp4'}),name:stem+'_Discord.mp4',line:sizeLine('Discord',mp4.byteLength,DISCORD_CAP)};
     },
     async chan(tag,from,span){
       const thr=engineMT?['-threads',String(activeThreads())]:[];
       const fthr=$('perfFilterThreads')?.checked?['-filter_threads',String(activeThreads())]:[];
-      const cvf=`${cropF}scale=${s.cw}:${s.ch}:flags=${scaleFlags('lanczos')},fps=30`;
-      const mkVpx=kb=>['-c:v','libvpx-vp9','-b:v',kb+'k','-maxrate',Math.floor(kb*1.5)+'k','-bufsize',Math.max(100,kb*4)+'k','-passlogfile',CLOG,...thr,...fthr];
-      setPhase(`${tag} pass 1 of 2…`,from,span*0.3);
-      await run(engine,[...seek,'-i',input,...dur,'-an','-vf',cvf,...mkVpx(s.chanVideo),'-deadline','good','-cpu-used','5','-g','600','-pass','1','-f','null','-']);
-      setPhase(`${tag} pass 2 of 2…`,from+span*0.3,span*0.7);
-      let kb=s.chanVideo, webm=null;
-      for(let r=0;;r++){
-        if(r)setPhase(`${tag} pass 2 retry ${r}…`,from+span*0.3,span*0.7);
-        await run(engine,[...seek,'-i',input,...dur,'-an','-vf',cvf,...mkVpx(kb),'-deadline','good','-cpu-used','0','-g','600','-pass','2','4chan.webm']);
-        webm=await engine.readFile('4chan.webm');
-        if(webm.byteLength<=CHAN_TARGET*0.97||r>=3)break;
-        kb=Math.max(70,Math.floor(kb*(CHAN_TARGET*0.97)/webm.byteLength*0.97));
-      }
-      return {blob:new Blob([webm.buffer],{type:'video/webm'}),name:stem+'_4chan.webm',line:sizeLine('4chan',webm.byteLength,CHAN_CAP)};
+      const cvf={complex:false,filter:`${cropF}scale=${s.cw}:${s.ch}:flags=${scaleFlags('lanczos')},fps=30`};
+      const webm=await vp9UnderCap(cvf,dur,CLOG,'4chan.webm',tag,from,span);
+      return {blob:new Blob([webm.buffer],{type:'video/webm'}),name:stem+'_4chan.webm',line:sizeLine('4chan',webm.byteLength,CHAN_LIMIT)};
     },
     async social(o,tag,from,span){
       const thr=engineMT?['-threads',String(activeThreads())]:[];
@@ -2000,6 +2020,9 @@ async function runBatch(allowRetry){
 
   const lines=[];let failed=0,made=0,from=0;
   const madeOutputs=[];
+  // v47: last check before anything is saved. A file over its ceiling is never handed over.
+  const overCap=(o,res)=>{const cap=capFor(o,isAllChan);return cap&&res.blob.size>cap?cap:0;};
+  const rejectLine=(o,res,cap)=>`${o.name}: came out at ${fmtBytes(res.blob.size)}, over the ${fmtBytes(cap)} limit, so it was not saved. Trim the clip shorter and try again.`;
   try{
     for(const [i,o] of outs.entries()){
       const span=weight(o)/total, tag=`${o.name} ${i+1} of ${outs.length}`;
@@ -2010,6 +2033,7 @@ async function runBatch(allowRetry){
       if(canHw){
         try{
           res=await encodeHardware(o,tag,from,span,s,mode,segDuration(),stem);
+          if(overCap(o,res))throw new Error('hardware file over the limit');
           made++;
           madeOutputs.push({blob:res.blob,name:res.name});
           lines.push(res.line);
@@ -2023,14 +2047,15 @@ async function runBatch(allowRetry){
           await ensureCpuEngine();
           showCpuMode();
           if(isAllChan){
-            res=await encoders.allChan(o,tag,from,span);made++;
+            res=await encoders.allChan(o,tag,from,span);
           }else if(o.budget){
-            res=await encoders[o.id](tag,from,span);made++;
+            res=await encoders[o.id](tag,from,span);
           }else{
-            res=await encoders.social(o,tag,from,span);made++;
+            res=await encoders.social(o,tag,from,span);
           }
-          madeOutputs.push({blob:res.blob,name:res.name});
-          lines.push(res.line);
+          const cap=overCap(o,res);
+          if(cap){failed++;lines.push(rejectLine(o,res,cap));}
+          else{made++;madeOutputs.push({blob:res.blob,name:res.name});lines.push(res.line);}
         }catch(e){failed++;lines.push(`${o.name}: Encoding failed: `+(e?.message||e))}
         finally{if(engine)await removeFiles(engine,tempsFor(o))}
       }

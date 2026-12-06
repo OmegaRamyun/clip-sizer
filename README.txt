@@ -13,7 +13,12 @@ On the first visit in a browser, Compression Protocol shows a First setup screen
 ## Use
 Choose a video, optionally trim and crop it, pick the export mode, review the estimates, then press **Go** (which appears in the mascot status bar once ready). One file is made per output, one at a time (never in parallel, to spare phone memory). Discord + 4chan is the default export mode:
 - Discord: main: `Discord` / sub: `MP4, 19 MB target, H264, AAC` (hard output cap 19.9 MB; Discord limit 20 MB) → `name_Discord.mp4`
-- 4chan: main: `4chan` / sub: `Webm, 4.0mb target, VP9, Silent` (hard output cap 3.89 MB; 4chan limit 3.9 MB) → `name_4chan.webm` (CPU VP9 is slower than CPU VP8 was; the hardware path is the fast one for 4chan). 4chan frames are floored at 960 and aimed at 1280 on the long side; the bitrate budget uses a 4.0 MB target with a 0.97 safety factor.
+- 4chan: main: `4chan` / sub: `Webm, 4.0mb target, VP9, Silent` (hard output cap 3.97 MB, under 4 MB however it is counted) → `name_4chan.webm` (CPU VP9 is slower than CPU VP8 was; the hardware path is the fast one for 4chan). 4chan frames are floored at 960 and aimed at 1280 on the long side; the bitrate budget uses a 4.0 MB target with a 0.97 safety factor.
+
+**Size guarantee (v47).** Discord and 4chan files are never handed over above their cap. Each one is checked after encoding:
+- Hardware path: up to 3 retries at a lower bitrate. If the phone's encoder still overshoots (some ignore the bitrate), the output is redone on the CPU path.
+- CPU path: pass 2 reruns at a bitrate lowered by how far the last file overshot. When the bitrate reaches its floor, the frame shrinks by a quarter and pass 1 reruns. Up to 8 tries for 4chan, 4 for Discord.
+- Final gate: if a file is still over its cap, it is not saved. The status says how big it came out and to trim the clip.
 
 When 2 or more outputs are made, finished files are delivered as ONE zip file (`name_clips.zip`), assembled using STORE (no recompression) so phone CPU/battery are not burned on already-compressed video. Single-output batches deliver that file directly. Download links appear directly in the mascot status bar upon completion. If zip creation fails, individual download links are served in the status bar as a fallback.
 
@@ -21,7 +26,7 @@ When 2 or more outputs are made, finished files are delivered as ONE zip file (`
 Outputs offers a two-way switch formatted with name on the main line and subheading descriptions underneath:
 - Discord + 4chan — main: `Discord + 4chan` / sub: `Default · Best under a minute` (Discord: MP4, 19 MB target, H264, AAC; 4chan: Webm, 4.0mb target, VP9, Silent)
 - Socials — main: `Socials` / sub: `3 clips · Limits at 2:20 for X` (3 Clips. 1080p. Landscape, Portrait, Square, 8mbps H264, AAC)
-plus a debug "All 4chan" override flag in the Debug section (main: `All 4chan` / sub: `Force all selected outputs to 3.89 MB mute VP9 WebM`). Checkboxes without descriptions (Experimental speed, Use all cores, Threaded filters, preset radios) remain single-line labels.
+plus a debug "All 4chan" override flag in the Debug section (main: `All 4chan` / sub: `Force all selected outputs to 3.97 MB mute VP9 WebM`). Checkboxes without descriptions (Experimental speed, Use all cores, Threaded filters, preset radios) remain single-line labels.
 
 The Socials pack replaces the three separate shape checkboxes with ONE checkbox that produces all three shapes in one run at a flat 8 Mbps across the board:
 - Horizontal 1920×1080 @ 8 Mbps, Vertical 1080×1920 @ 8 Mbps, Square 1080×1080 @ 8 Mbps — MP4, H.264 High (x264 preset from the Speed setting, default Normal), AAC 128 kb/s stereo, 30 fps, single pass, faststart, with the selected background mode (Fit / Fill / Gradient) applied per shape. Socials mode is opt-in (flip the switch). At 2:00, each Socials clip is at most ~120 MB (down from ~150 MB). In Socials mode, three small previews under the aspect controls show one mid-trim frame in each shape with the aspect mode and manual crop applied, so the pack is no longer blind (the gradient preview samples just that one frame; the encode still does its 5-point median). File names are {clip name or video file name}_{timestamp}_{shape}.{mp4|webm} (e.g. Shadow_Protocol_20261102-145500_Discord.mp4); the clip name comes from the optional Clip name field in Outputs, blank = the video's file name. Multi-file runs zip as {name}_{timestamp}_clips.zip, so repeat runs never overwrite each other.
@@ -33,7 +38,7 @@ The Socials pack replaces the three separate shape checkboxes with ONE checkbox 
 | Generic Square | 1:1, 1080x1080 | 8000 kb/s | AAC 128k stereo | `name_Square.mp4` |
 
 **"All 4chan" debug flag (CPU path):**
-A debug override checkbox (default off) in the Debug section at the bottom of the options area. When turned on, every selected output (Discord, 4chan, Socials pack shapes) encodes as two-pass VP9 mute WebM under the 4chan cap (4.0 MB target / 3.89 MB cap). Frame shapes and composition (Fit / Fill / Gradient) remain intact, with frames floored at 960 and aimed at 1280 on the long side.
+A debug override checkbox (default off) in the Debug section at the bottom of the options area. When turned on, every selected output (Discord, 4chan, Socials pack shapes) encodes as two-pass VP9 mute WebM under the 4chan cap (4.0 MB target / 3.97 MB cap). Frame shapes and composition (Fit / Fill / Gradient) remain intact, with frames floored at 960 and aimed at 1280 on the long side.
 
 **One file posts everywhere** (at 2:00 or under):
 - Vertical 9:16 posts to X, YouTube Shorts, Instagram Reels and TikTok.
